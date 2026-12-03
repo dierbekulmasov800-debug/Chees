@@ -9,7 +9,7 @@ h1{font-size:22px;margin:0}
 .s{display:none;max-width:560px;margin:0 auto;animation:fd .35s}.s.on{display:block}
 @keyframes fd{from{opacity:0;transform:translateY(10px)}}
 .card{background:#262421;border-radius:10px;padding:16px;margin-bottom:12px}
-button,input{font:inherit}
+button,input{font:inherit}input{min-width:0;font-size:16px;-webkit-user-select:text;user-select:text;-webkit-appearance:none}
 .b{border:0;border-radius:10px;padding:14px 16px;background:#81b64c;color:#fff;font-weight:800;width:100%;margin-top:8px;box-shadow:0 4px 0 #45753c;transition:.1s}
 .b:active{transform:translateY(3px);box-shadow:0 1px 0 #45753c}.b.g{background:#454340;box-shadow:0 4px 0 #2a2926}.b.sm{width:auto;margin:0;padding:8px 12px}
 input{width:100%;padding:12px;border-radius:12px;border:0;background:#3c3a37;color:#fff;outline:0}
@@ -48,7 +48,7 @@ small{opacity:.7}
 </div>
 
 <div class="s" id="friends">
-<div class="card"><b>Добавить друга по ID</b><div class="row" style="margin-top:8px"><input id="fid" inputmode="numeric" placeholder="ID друга"><button class="b sm" id="fadd">Отправить</button></div></div>
+<div class="card"><b>Добавить друга по ID</b><div class="row" style="margin-top:8px"><input id="fid" type="text" inputmode="numeric" autocomplete="off" placeholder="ID друга" onclick="this.focus()"><button class="b sm" id="fadd">Отправить</button></div></div>
 <div class="card" id="rqc" style="display:none"><b>Запросы</b><div id="rql"></div></div>
 <div class="card"><b>Мои друзья</b><div id="fl"></div></div>
 <button class="b g" data-back>← Назад</button>
@@ -153,6 +153,7 @@ function onMsg(o){const id=o.from;
  else if(o.t==='ia'){if(pend&&pend.gid===o.gid&&id===pend.id){startGame({mode:'net',me:'w',gid:o.gid,opp:{id,name:o.name}});pend=null}}
  else if(o.t==='id'){toast(o.name+' отказался');pend=null}
  else if(G&&G.gid===o.gid&&!G.over){if(o.t==='mv'&&G.s.t!==G.me){const m=G.legal.length&&legal(G.s).find(m=>m[0]===o.f&&m[1]===o.t2);if(m)play(m,false)}else if(o.t==='rs')fin('Соперник сдался. Вы победили 🎉')}}
+$('#fid').oninput=e=>{e.target.value=e.target.value.replace(/\D/g,'')};
 $('#fid').onkeydown=e=>e.key==='Enter'&&$('#fadd').click();
 
 /* игра */

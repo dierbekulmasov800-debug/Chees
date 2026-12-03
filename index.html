@@ -154,7 +154,7 @@ function onMsg(o){const id=o.from;
  else if(o.t==='id'){toast(o.name+' отказался');pend=null}
  else if(G&&G.gid===o.gid&&!G.over){if(o.t==='mv'&&G.s.t!==G.me){const m=G.legal.length&&legal(G.s).find(m=>m[0]===o.f&&m[1]===o.t2);if(m)play(m,false)}else if(o.t==='rs')fin('Соперник сдался. Вы победили 🎉')}}
 $('#fid').oninput=e=>{e.target.value=e.target.value.replace(/\D/g,'')};
-$('#fid').onkeydown=e=>e.key==='Enter'&&$('#fadd').click();
+$('#fid').onkeydown=e=>{if(e.key==='Enter')$('#fadd').click()};
 
 /* игра */
 function mkEl(ch){const e=document.createElement('div');e.className='pc '+(isW(ch)?'w':'k');e.textContent=GL[ch.toLowerCase()]+'\uFE0E';$('#pl').appendChild(e);return e}

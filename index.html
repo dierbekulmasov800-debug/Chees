@@ -65,6 +65,192 @@ small{opacity:.7}
 <div id="md"><div id="mb"></div></div><div id="tt"></div>
 
 <script>
+/* chess-ai.js — шахматный движок для кнопки «Помощь».
+   Alpha-beta, итеративное углубление, таблица транспозиций, null-move, LMR,
+   квиесценс, оценка с таблицами полей. Работает по FEN, без внешних библиотек.
+   Использование:  ChessAI.bestMove(fen,{timeMs:4000}) -> {move:"e2e4",from:"e2",to:"e4",promo:"",score,depth,pv:[...]} */
+(function(root){
+'use strict';
+const PAWN=1,KNIGHT=2,BISHOP=3,ROOK=4,QUEEN=5,KING=6,INF=32000,MATE=30000,MAXPLY=96;
+const V=[0,100,320,330,500,900,0],FILES='abcdefgh';
+const sqName=s=>FILES[s&7]+(8-(s>>3));
+const KN_T=[],KI_T=[],RAYS=[];
+const DIRS=[[-1,0],[1,0],[0,-1],[0,1],[-1,-1],[-1,1],[1,-1],[1,1]];
+for(let s=0;s<64;s++){const r=s>>3,f=s&7;KN_T[s]=[];KI_T[s]=[];RAYS[s]=[];
+ for(const [dr,df] of [[-2,-1],[-2,1],[-1,-2],[-1,2],[1,-2],[1,2],[2,-1],[2,1]]){const rr=r+dr,ff=f+df;if(rr>=0&&rr<8&&ff>=0&&ff<8)KN_T[s].push(rr*8+ff)}
+ DIRS.forEach(([dr,df])=>{const ray=[];let rr=r+dr,ff=f+df;while(rr>=0&&rr<8&&ff>=0&&ff<8){ray.push(rr*8+ff);rr+=dr;ff+=df}RAYS[s].push(ray);if(ray.length)KI_T[s].push(ray[0])})}
+const CR=new Uint8Array(64).fill(15);CR[0]=7;CR[4]=3;CR[7]=11;CR[56]=13;CR[60]=12;CR[63]=14;
+// Zobrist
+let seed=0x9e3779b9;const rnd32=()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return seed|0};
+const Z1=new Int32Array(13*64),Z2=new Int32Array(13*64),ZC1=new Int32Array(16),ZC2=new Int32Array(16),ZE1=new Int32Array(8),ZE2=new Int32Array(8);
+for(let i=0;i<13*64;i++){Z1[i]=rnd32();Z2[i]=rnd32()}for(let i=0;i<16;i++){ZC1[i]=rnd32();ZC2[i]=rnd32()}for(let i=0;i<8;i++){ZE1[i]=rnd32();ZE2[i]=rnd32()}
+const ZS1=rnd32(),ZS2=rnd32();
+// таблицы поля (вид белых, 8-я горизонталь сверху)
+const PST=[null,
+[0,0,0,0,0,0,0,0,50,50,50,50,50,50,50,50,10,10,20,30,30,20,10,10,5,5,10,25,25,10,5,5,0,0,0,20,20,0,0,0,5,-5,-10,0,0,-10,-5,5,5,10,10,-20,-20,10,10,5,0,0,0,0,0,0,0,0],
+[-50,-40,-30,-30,-30,-30,-40,-50,-40,-20,0,0,0,0,-20,-40,-30,0,10,15,15,10,0,-30,-30,5,15,20,20,15,5,-30,-30,0,15,20,20,15,0,-30,-30,5,10,15,15,10,5,-30,-40,-20,0,5,5,0,-20,-40,-50,-40,-30,-30,-30,-30,-40,-50],
+[-20,-10,-10,-10,-10,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,5,10,10,5,0,-10,-10,5,5,10,10,5,5,-10,-10,0,10,10,10,10,0,-10,-10,10,10,10,10,10,10,-10,-10,5,0,0,0,0,5,-10,-20,-10,-10,-10,-10,-10,-10,-20],
+[0,0,0,0,0,0,0,0,5,10,10,10,10,10,10,5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,-5,0,0,0,0,0,0,-5,0,0,0,5,5,0,0,0],
+[-20,-10,-10,-5,-5,-10,-10,-20,-10,0,0,0,0,0,0,-10,-10,0,5,5,5,5,0,-10,-5,0,5,5,5,5,0,-5,0,0,5,5,5,5,0,-5,-10,5,5,5,5,5,0,-10,-10,0,5,0,0,0,0,-10,-20,-10,-10,-5,-5,-10,-10,-20]];
+const KMG=[-30,-40,-40,-50,-50,-40,-40,-30,-30,-40,-40,-50,-50,-40,-40,-30,-30,-40,-40,-50,-50,-40,-40,-30,-30,-40,-40,-50,-50,-40,-40,-30,-20,-30,-30,-40,-40,-30,-30,-20,-10,-20,-20,-20,-20,-20,-20,-10,20,20,0,0,0,0,20,20,20,30,10,0,0,10,30,20];
+const KEG=[-50,-40,-30,-20,-20,-30,-40,-50,-30,-20,-10,0,0,-10,-20,-30,-30,-10,20,30,30,20,-10,-30,-30,-10,30,40,40,30,-10,-30,-30,-10,30,40,40,30,-10,-30,-30,-10,20,30,30,20,-10,-30,-30,-30,0,0,0,0,-30,-30,-50,-30,-30,-30,-30,-30,-30,-50];
+const PASS=[0,5,10,20,35,60,100,0],PH=[0,0,1,1,2,4,0];
+// позиция
+const B=new Int8Array(64),ksq=[0,0];
+let side=1,castle=0,ep=-1,half=0,h1=0,h2=0,sp=0;
+const UCAP=new Int8Array(2048),UCAS=new Uint8Array(2048),UEP=new Int8Array(2048),UH1=new Int32Array(2048),UH2=new Int32Array(2048),UHALF=new Int16Array(2048);
+const hp=(p,s)=>{h1^=Z1[(p+6)*64+s];h2^=Z2[(p+6)*64+s]};
+function setFen(fen){
+ const t=fen.trim().split(/\s+/);B.fill(0);let r=0,f=0;
+ for(const ch of t[0]){if(ch==='/'){r++;f=0}else if(ch>='1'&&ch<='8')f+=+ch;else{const l=ch.toLowerCase(),k='pnbrqk'.indexOf(l)+1;B[r*8+f]=ch===l?-k:k;f++}}
+ side=t[1]==='b'?-1:1;castle=0;const c=t[2]||'-';
+ if(c.includes('K'))castle|=1;if(c.includes('Q'))castle|=2;if(c.includes('k'))castle|=4;if(c.includes('q'))castle|=8;
+ ep=(t[3]&&t[3]!=='-')?(8-(+t[3][1]))*8+FILES.indexOf(t[3][0]):-1;half=+t[4]||0;sp=0;h1=0;h2=0;let wk=-1,bk=-1;
+ for(let s=0;s<64;s++){if(B[s]){hp(B[s],s);if(B[s]===KING)wk=s;if(B[s]===-KING)bk=s}}
+ if(wk<0||bk<0)throw new Error('FEN: нет короля');ksq[0]=wk;ksq[1]=bk;
+ if(side===-1){h1^=ZS1;h2^=ZS2}h1^=ZC1[castle];h2^=ZC2[castle];if(ep>=0){h1^=ZE1[ep&7];h2^=ZE2[ep&7]}}
+function attacked(s,by){
+ const r=s>>3,f=s&7,pr=by===1?r+1:r-1;
+ if(pr>=0&&pr<8){if(f>0&&B[pr*8+f-1]===by*PAWN)return true;if(f<7&&B[pr*8+f+1]===by*PAWN)return true}
+ for(const t of KN_T[s])if(B[t]===by*KNIGHT)return true;
+ for(const t of KI_T[s])if(B[t]===by*KING)return true;
+ for(let d=0;d<8;d++){for(const t of RAYS[s][d]){const p=B[t];if(p===0)continue;if(p*by>0){const a=p*by;if(a===QUEEN||(d<4?a===ROOK:a===BISHOP))return true}break}}
+ return false}
+function gen(caps){
+ const ms=[],us=side;
+ for(let s=0;s<64;s++){const p=B[s];if(p===0||(p>0)!==(us>0))continue;const t=p>0?p:-p;
+  if(t===PAWN){const dir=us===1?-8:8,r=s>>3,startR=us===1?6:1,lastR=us===1?1:6,to=s+dir;
+   for(const df of [-1,1]){const f=(s&7)+df;if(f<0||f>7)continue;const tt=to+df,tp=B[tt];
+    if(tp!==0&&(tp>0)!==(us>0)){if(r===lastR){for(let q=5;q>=2;q--)ms.push(s|(tt<<6)|(q<<12))}else ms.push(s|(tt<<6))}
+    else if(tt===ep)ms.push(s|(tt<<6)|(1<<15))}
+   if(B[to]===0){if(r===lastR){if(caps)ms.push(s|(to<<6)|(5<<12));else for(let q=5;q>=2;q--)ms.push(s|(to<<6)|(q<<12))}
+    else if(!caps){ms.push(s|(to<<6));if(r===startR&&B[to+dir]===0)ms.push(s|((to+dir)<<6)|(4<<15))}}
+  }else if(t===KNIGHT||t===KING){for(const tt of (t===KNIGHT?KN_T[s]:KI_T[s])){const tp=B[tt];if(tp===0){if(!caps)ms.push(s|(tt<<6))}else if((tp>0)!==(us>0))ms.push(s|(tt<<6))}
+   if(t===KING&&!caps){
+    if(us===1&&s===60){if((castle&1)&&!B[61]&&!B[62]&&B[63]===ROOK&&!attacked(60,-1)&&!attacked(61,-1)&&!attacked(62,-1))ms.push(60|(62<<6)|(2<<15));
+     if((castle&2)&&!B[59]&&!B[58]&&!B[57]&&B[56]===ROOK&&!attacked(60,-1)&&!attacked(59,-1)&&!attacked(58,-1))ms.push(60|(58<<6)|(2<<15))}
+    if(us===-1&&s===4){if((castle&4)&&!B[5]&&!B[6]&&B[7]===-ROOK&&!attacked(4,1)&&!attacked(5,1)&&!attacked(6,1))ms.push(4|(6<<6)|(2<<15));
+     if((castle&8)&&!B[3]&&!B[2]&&!B[1]&&B[0]===-ROOK&&!attacked(4,1)&&!attacked(3,1)&&!attacked(2,1))ms.push(4|(2<<6)|(2<<15))}}
+  }else{const d0=t===BISHOP?4:0,d1=t===ROOK?4:8;
+   for(let d=d0;d<d1;d++)for(const tt of RAYS[s][d]){const tp=B[tt];if(tp===0){if(!caps)ms.push(s|(tt<<6))}else{if((tp>0)!==(us>0))ms.push(s|(tt<<6));break}}}}
+ return ms}
+function make(m){
+ const from=m&63,to=(m>>6)&63,promo=(m>>12)&7,fl=m>>15,pc=B[from],col=pc>0?1:-1,ap=pc>0?pc:-pc;let cap=B[to];
+ UCAS[sp]=castle;UEP[sp]=ep;UH1[sp]=h1;UH2[sp]=h2;UHALF[sp]=half;
+ if(ep>=0){h1^=ZE1[ep&7];h2^=ZE2[ep&7]}ep=-1;half++;if(cap||ap===PAWN)half=0;
+ hp(pc,from);B[from]=0;
+ if(fl===1){const cs=to+(col===1?8:-8);cap=B[cs];hp(cap,cs);B[cs]=0}else if(cap)hp(cap,to);
+ UCAP[sp]=cap;sp++;
+ const np=promo?col*promo:pc;B[to]=np;hp(np,to);
+ if(ap===KING){ksq[col===1?0:1]=to;if(fl===2){let rf,rt;if(to>from){rf=to+1;rt=to-1}else{rf=to-2;rt=to+1}const rk=B[rf];hp(rk,rf);B[rf]=0;B[rt]=rk;hp(rk,rt)}}
+ if(fl===4){ep=(from+to)>>1;h1^=ZE1[ep&7];h2^=ZE2[ep&7]}
+ const oc=castle;castle&=CR[from]&CR[to];if(oc!==castle){h1^=ZC1[oc]^ZC1[castle];h2^=ZC2[oc]^ZC2[castle]}
+ side=-side;h1^=ZS1;h2^=ZS2}
+function unmake(m){
+ sp--;const from=m&63,to=(m>>6)&63,promo=(m>>12)&7,fl=m>>15;side=-side;
+ h1=UH1[sp];h2=UH2[sp];castle=UCAS[sp];ep=UEP[sp];half=UHALF[sp];const cap=UCAP[sp],mp=B[to];
+ B[from]=promo?side*PAWN:mp;
+ if(fl===1){B[to]=0;B[to+(side===1?8:-8)]=cap}else B[to]=cap;
+ if((mp>0?mp:-mp)===KING&&!promo){ksq[side===1?0:1]=from;if(fl===2){let rf,rt;if(to>from){rf=to+1;rt=to-1}else{rf=to-2;rt=to+1}B[rf]=B[rt];B[rt]=0}}}
+function makeNull(){UCAS[sp]=castle;UEP[sp]=ep;UH1[sp]=h1;UH2[sp]=h2;UHALF[sp]=half;UCAP[sp]=0;sp++;
+ if(ep>=0){h1^=ZE1[ep&7];h2^=ZE2[ep&7]}ep=-1;side=-side;h1^=ZS1;h2^=ZS2;half++}
+function unmakeNull(){sp--;side=-side;h1=UH1[sp];h2=UH2[sp];castle=UCAS[sp];ep=UEP[sp];half=UHALF[sp]}
+function evaluate(){
+ let mg=0,eg=0,ph=0,wb=0,bb=0;
+ for(let s=0;s<64;s++){const p=B[s];if(!p)continue;const w=p>0,t=w?p:-p,i=w?s:s^56,sg=w?1:-1;
+  if(t===KING){mg+=sg*KMG[i];eg+=sg*KEG[i];continue}
+  const v=V[t]+PST[t][i];mg+=sg*v;eg+=sg*v;ph+=PH[t];
+  if(t===BISHOP){if(w)wb++;else bb++}
+  else if(t===PAWN){const r=s>>3,f=s&7;let passed=true;
+   if(w){for(let rr=r-1;rr>=1&&passed;rr--)for(let ff=f-1;ff<=f+1;ff++)if(ff>=0&&ff<8&&B[rr*8+ff]===-PAWN){passed=false;break}}
+   else{for(let rr=r+1;rr<=6&&passed;rr++)for(let ff=f-1;ff<=f+1;ff++)if(ff>=0&&ff<8&&B[rr*8+ff]===PAWN){passed=false;break}}
+   if(passed){const b=PASS[w?7-r:r];mg+=sg*(b>>1);eg+=sg*b}}}
+ if(wb>=2){mg+=30;eg+=40}if(bb>=2){mg-=30;eg-=40}
+ if(ph>24)ph=24;
+ return side*(((mg*ph+eg*(24-ph))/24)|0)+10}
+// поиск
+const TTB=20,TTMASK=(1<<TTB)-1,TK=new Int32Array(1<<TTB),TM=new Int32Array(1<<TTB),TS=new Int32Array(1<<TTB),TD=new Int8Array(1<<TTB),TF=new Int8Array(1<<TTB);
+const killers=[],hist=new Int32Array(8192),pvT=[];for(let i=0;i<MAXPLY+2;i++){killers.push([0,0]);pvT.push([])}
+let nodes=0,deadline=0,stop=false;
+function scoreMove(m,ttm,ply){
+ if(m===ttm)return 1e7;const from=m&63,to=(m>>6)&63,fl=m>>15,cap=B[to];
+ if(cap||fl===1){const vic=fl===1?PAWN:(cap>0?cap:-cap),att=B[from]>0?B[from]:-B[from];return 1e6+vic*10-att}
+ if((m>>12)&7)return 9e5+((m>>12)&7);
+ if(m===killers[ply][0])return 8e5;if(m===killers[ply][1])return 7e5;
+ return hist[(side>0?0:4096)+(m&4095)]}
+function pick(ms,sc,i){let bi=i;for(let j=i+1;j<ms.length;j++)if(sc[j]>sc[bi])bi=j;
+ if(bi!==i){let t=ms[i];ms[i]=ms[bi];ms[bi]=t;t=sc[i];sc[i]=sc[bi];sc[bi]=t}return ms[i]}
+function quiesce(alpha,beta,ply){
+ pvT[ply]=[];if((++nodes&2047)===0&&Date.now()>deadline)stop=true;if(stop)return 0;
+ const stand=evaluate();if(stand>=beta)return stand;if(stand>alpha)alpha=stand;if(ply>=MAXPLY-1)return stand;
+ const ks=side===1?0:1,ms=gen(true),sc=ms.map(m=>scoreMove(m,0,ply));
+ for(let i=0;i<ms.length;i++){const m=pick(ms,sc,i),to=(m>>6)&63,cap=B[to],vic=cap>0?cap:-cap;
+  if(!((m>>12)&7)&&stand+V[vic||1]+200<alpha)continue;
+  make(m);if(attacked(ksq[ks],side)){unmake(m);continue}
+  const s=-quiesce(-beta,-alpha,ply+1);unmake(m);if(stop)return 0;
+  if(s>=beta)return s;if(s>alpha)alpha=s}
+ return alpha}
+function nonPawn(c){for(let s=0;s<64;s++){const p=B[s]*c;if(p>=2&&p<=5)return true}return false}
+function search(depth,alpha,beta,ply,nullOk){
+ pvT[ply]=[];if((++nodes&2047)===0&&Date.now()>deadline)stop=true;if(stop)return 0;
+ if(ply>0){if(half>=100)return 0;for(let i=sp-2;i>=0&&i>=sp-half;i-=2)if(UH1[i]===h1&&UH2[i]===h2)return 0}
+ const ks=side===1?0:1,inCheck=attacked(ksq[ks],-side);
+ if(inCheck)depth++;
+ if(depth<=0)return quiesce(alpha,beta,ply);
+ if(ply>=MAXPLY-1)return evaluate();
+ const alpha0=alpha,idx=(h1>>>0)&TTMASK;let ttm=0;
+ if(TF[idx]!==0&&TK[idx]===h2){ttm=TM[idx];
+  if(TD[idx]>=depth&&ply>0){let s=TS[idx];if(s>MATE-200)s-=ply;else if(s<-MATE+200)s+=ply;const f=TF[idx];
+   if(f===1)return s;if(f===2){if(s>alpha)alpha=s}else if(s<beta)beta=s;if(alpha>=beta)return s}}
+ if(!inCheck&&ply>0&&beta<MATE-200&&alpha>-MATE+200){
+  if(depth<=3){const se=evaluate();if(se-130*depth>=beta)return se}
+  if(nullOk&&depth>=3&&nonPawn(side)){makeNull();const s=-search(depth-3-(depth>6?1:0),-beta,-beta+1,ply+1,false);unmakeNull();
+   if(stop)return 0;if(s>=beta)return beta}}
+ const ms=gen(false),sc=ms.map(m=>scoreMove(m,ttm,ply));let best=-INF,bestM=0,legal=0;
+ for(let i=0;i<ms.length;i++){const m=pick(ms,sc,i),isCap=B[(m>>6)&63]!==0||(m>>15)===1,isPro=(m>>12)&7;
+  make(m);if(attacked(ksq[ks],side)){unmake(m);continue}legal++;let s;
+  if(legal===1)s=-search(depth-1,-beta,-alpha,ply+1,true);
+  else{let red=0;if(depth>=3&&legal>4&&!inCheck&&!isCap&&!isPro)red=1+(legal>10?1:0);
+   s=-search(depth-1-red,-alpha-1,-alpha,ply+1,true);
+   if(s>alpha&&red>0)s=-search(depth-1,-alpha-1,-alpha,ply+1,true);
+   if(s>alpha&&s<beta)s=-search(depth-1,-beta,-alpha,ply+1,true)}
+  unmake(m);if(stop)return 0;
+  if(s>best){best=s;bestM=m;if(s>alpha){alpha=s;pvT[ply]=[m].concat(pvT[ply+1]);
+   if(alpha>=beta){if(!isCap&&!isPro){if(killers[ply][0]!==m){killers[ply][1]=killers[ply][0];killers[ply][0]=m}
+     const k=(side>0?0:4096)+(m&4095);hist[k]+=depth*depth;if(hist[k]>5e5)for(let q=0;q<8192;q++)hist[q]>>=1}break}}}}
+ if(legal===0)return inCheck?-MATE+ply:0;
+ let st=best;if(st>MATE-200)st+=ply;else if(st<-MATE+200)st-=ply;
+ TK[idx]=h2;TM[idx]=bestM;TS[idx]=st;TD[idx]=depth>127?127:depth;TF[idx]=best<=alpha0?3:(best>=beta?2:1);
+ return best}
+const uci=m=>sqName(m&63)+sqName((m>>6)&63)+(((m>>12)&7)?'nbrq'[((m>>12)&7)-2]:'');
+function legalList(){const ks=side===1?0:1,out=[];for(const m of gen(false)){make(m);if(!attacked(ksq[ks],side))out.push(m);unmake(m)}return out}
+function bestMove(fen,o){
+ o=o||{};setFen(fen);const tm=o.timeMs||3000,maxD=o.maxDepth||64,t0=Date.now();
+ if(fen.trim().startsWith('rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w')){const b=['e2e4','d2d4','g1f3','c2c4'][Math.floor(Math.random()*4)];return fmt(b,0,0,0,[b])}
+ const lm=legalList();if(!lm.length)return null;
+ let best=lm[0],score=0,depthDone=0,pv=[lm[0]];
+ if(lm.length===1)return fmt(uci(best),0,0,0,[uci(best)]);
+ deadline=t0+tm;stop=false;nodes=0;for(const k of killers){k[0]=0;k[1]=0}hist.fill(0);
+ for(let d=1;d<=maxD;d++){
+  const s=search(d,-INF,INF,0,false);
+  if(stop){if(d>1&&pvT[0].length){best=pvT[0][0];pv=pvT[0]}break}
+  best=pvT[0].length?pvT[0][0]:best;pv=pvT[0].length?pvT[0]:pv;score=s;depthDone=d;
+  if(o.onInfo)o.onInfo({depth:d,score:s,move:uci(best),nodes});
+  if(Math.abs(s)>MATE-100&&d>=Math.min(maxD,MATE-Math.abs(s)+2))break;
+  if(Date.now()-t0>tm*0.45)break}
+ return fmt(uci(best),score,depthDone,nodes,pv.map(uci),Date.now()-t0)}
+function fmt(u,score,depth,n,pv,ms){return{move:u,from:u.slice(0,2),to:u.slice(2,4),promo:u.slice(4),score,depth,nodes:n,pv,timeMs:ms||0}}
+function perft(fen,d){setFen(fen);const go=d=>{if(d===0)return 1;let n=0;const ks=side===1?0:1;for(const m of gen(false)){make(m);if(!attacked(ksq[ks],side))n+=go(d-1);unmake(m)}return n};return go(d)}
+function legalMoves(fen){setFen(fen);return legalList().map(uci)}
+const API={bestMove,legalMoves,perft};
+if(typeof module!=='undefined'&&module.exports)module.exports=API;
+root.ChessAI=API;
+if(typeof self!=='undefined'&&typeof document==='undefined'&&typeof self.postMessage==='function'&&typeof importScripts==='function'){
+ self.onmessage=e=>self.postMessage(bestMove(e.data.fen,e.data))}
+})(typeof self!=='undefined'?self:globalThis);
+
+</script>
+<script>
 //E
 const isW=p=>p&&p===p.toUpperCase(),V={p:100,n:320,b:330,r:500,q:900,k:20000};
 const ND=[[1,2],[2,1],[-1,2],[-2,1],[1,-2],[2,-1],[-1,-2],[-2,-1]],KD=[[1,0],[-1,0],[0,1],[0,-1],[1,1],[1,-1],[-1,1],[-1,-1]];
@@ -112,6 +298,15 @@ function best(s,maxD,ms){const mv=order(s,legal(s));if(!mv.length)return null;le
   bm=cur;mv.splice(mv.indexOf(cur),1);mv.unshift(cur);if(a>29000)break}}catch(e){}
  return bm}
 ///E
+/* умная помощь: движок chess-ai (глубокий поиск), старый движок — запасной */
+const sqIdx=n=>(8-+n[1])*8+'abcdefgh'.indexOf(n[0]);let aiInfo=null;
+function toFen(s){let f='';for(let r=0;r<8;r++){let e=0;for(let c=0;c<8;c++){const p=s.b[r*8+c];if(!p)e++;else{if(e){f+=e;e=0}f+=p}}if(e)f+=e;if(r<7)f+='/'}
+ const c=(s.c.K?'K':'')+(s.c.Q?'Q':'')+(s.c.k?'k':'')+(s.c.q?'q':'');
+ return f+' '+s.t+' '+(c||'-')+' '+(s.ep>=0?nm(s.ep):'-')+' '+s.hm+' 1'}
+function aiBest(s,ms){aiInfo=null;try{const r=ChessAI.bestMove(toFen(s),{timeMs:ms});
+  if(r){const f=sqIdx(r.from),t=sqIdx(r.to),m=legal(s).find(x=>x[0]===f&&x[1]===t);
+   if(m){const sc=r.score;aiInfo={d:r.depth||'-',e:Math.abs(sc)>29000?(sc>0?'мат в твою пользу':'соперник ставит мат'):(sc>0?'+':'')+(sc/100).toFixed(1)};return m}}}catch(e){}
+ return best(s,5,1500)}
 
 const $=s=>document.querySelector(s),L=(k,d)=>{try{return JSON.parse(localStorage.getItem(k))??d}catch(e){return d}},S=(k,v)=>{try{localStorage.setItem(k,JSON.stringify(v))}catch(e){}};
 let tu=null;try{const d=new URLSearchParams(location.hash.slice(1)).get('tgWebAppData');if(d)tu=JSON.parse(new URLSearchParams(d).get('user'))}catch(e){}
@@ -195,7 +390,7 @@ $('#bd').onclick=e=>{if(!G||G.over||G.s.t!==G.me)return;const r=e.currentTarget.
  if(p&&isW(p)===(G.me==='w')){G.sel=sq===G.sel?-1:sq;G.hint=null}else G.sel=-1;paint()};
 /* помощь: видна только владельцу, сопернику ничего не отправляется */
 $('#hp').onclick=()=>{if(!G||G.over||G.s.t!==G.me)return toast('Дождитесь своего хода');$('#st').textContent='Думаю…';const id=G.id;
- setTimeout(()=>{if(!G||G.id!==id)return;const m=best(G.s,6,2000);if(!m)return;G.hint=m;G.sel=-1;paint();$('#st').textContent='Лучший ход: '+nm(m[0])+' → '+nm(m[1])},40)};
+ setTimeout(()=>{if(!G||G.id!==id)return;const m=aiBest(G.s,3500);if(!m)return;G.hint=m;G.sel=-1;paint();$('#st').textContent='Лучший ход: '+nm(m[0])+' → '+nm(m[1])+(aiInfo?(aiInfo.d>0?' · глубина '+aiInfo.d:' · дебют')+' · оценка '+aiInfo.e:'')},40)};
 function fin(t){if(G.over)return;G.over=true;$('#st').textContent=t;setTimeout(()=>{const g=G;modal(`<div style="text-align:center;font-size:20px;font-weight:700">${t}</div>`,[...(g.mode==='bot'?[['Ещё раз',()=>startGame({mode:'bot',me:g.me==='w'?'b':'w',lvl:g.lvl,opp:g.opp})]]:[]),['В меню',()=>show('home'),1]])},700)}
 $('#rs').onclick=()=>{if(!G)return;if(G.over)return show('home');modal('Выйти из партии? Это будет поражение.',[['Выйти',()=>{if(G.mode==='net')send(G.opp.id,{t:'rs',gid:G.gid});G.over=true;show('home')}],['Продолжить',null,1]])};
 rF();ld('https://telegram.org/js/telegram-web-app.js',()=>{try{Telegram.WebApp.ready();Telegram.WebApp.expand()}catch(e){}});
